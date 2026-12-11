@@ -241,25 +241,37 @@ async def _sse_stream(session_id: str, user_message: str) -> AsyncIterator[str]:
 
 # ── Starlette handlers ─────────────────────────────────────────────────────────
 
+async def _json_object(request: Request) -> dict:
+    """Return the request body as a JSON object, or {} if it is anything else."""
+    try:
+        body = await request.json()
+    except Exception:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 async def index_handler(request: Request) -> HTMLResponse:
     html_path = Path(__file__).parent / "index.html"
     return HTMLResponse(html_path.read_text(encoding="utf-8"))
 
 
 async def chat_endpoint(request: Request) -> StreamingResponse:
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
+    body = await _json_object(request)
 
-    message = (body.get("message") or "").strip()
+    raw_message = body.get("message")
+    message = raw_message.strip() if isinstance(raw_message, str) else ""
     if not message:
         return StreamingResponse(
             iter([f"data: {json.dumps({'type': 'error', 'message': 'Empty message'})}\n\n"]),
             media_type="text/event-stream",
         )
 
-    session_id = body.get("session_id") or str(uuid.uuid4())
+    raw_session_id = body.get("session_id")
+    session_id = (
+        raw_session_id
+        if isinstance(raw_session_id, str) and raw_session_id
+        else str(uuid.uuid4())
+    )
 
     return StreamingResponse(
         _sse_stream(session_id, message),
@@ -272,7 +284,8 @@ async def chat_endpoint(request: Request) -> StreamingResponse:
 
 
 async def clear_session_endpoint(request: Request) -> HTMLResponse:
-    body = await request.json()
-    session_id = body.get("session_id", "")
-    _sessions.pop(session_id, None)
+    body = await _json_object(request)
+    session_id = body.get("session_id")
+    if isinstance(session_id, str):
+        _sessions.pop(session_id, None)
     return HTMLResponse("{}", status_code=200)
