@@ -33,6 +33,7 @@ If you don't already have a VW ID (used for the WeConnect app, myAudi, etc.):
    - **Name**: `vag-mcp-chat` (or any descriptive name)
    - **Redirect URI**: Your server's callback URL, e.g. `https://your-domain.example.com/auth/callback`
      - For local development: `http://localhost:8000/auth/callback`
+     - Also register `http://localhost:8001/setup/callback` — the one-time `python -m server.setup` flow listens there.
    - **Grant types**: `Authorization Code`
    - **Scopes**: `openid profile email vehicle:read`
 6. Submit the registration.
@@ -86,8 +87,11 @@ Copy `.env.example` to `.env` and fill in your credentials:
 ```dotenv
 VW_OIDC_CLIENT_ID=your_client_id_here
 VW_OIDC_CLIENT_SECRET=your_client_secret_here
-VW_CALLBACK_URL=http://localhost:8000/auth/callback
+MCP_BASE_URL=http://localhost:8000
 ```
+
+The callback URL is not configured separately: it is always `{MCP_BASE_URL}/auth/callback`.
+Do not add a `VW_CALLBACK_URL` line — it is not a setting the server knows, and pydantic-settings rejects unknown keys in `.env` by default.
 
 Then generate the required crypto keys:
 
