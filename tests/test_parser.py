@@ -79,6 +79,40 @@ class TestParseTelemetryDict:
         state = parse_telemetry_dict("WVW123", data)
         assert state.battery_level_pct == pytest.approx(55.0)
 
+    def test_null_candidate_does_not_shadow_alias(self):
+        data = {"batteryLevel": None, "soc": 55.0, "timestamp": "2026-06-02T12:00:00Z"}
+        state = parse_telemetry_dict("WVW123", data)
+        assert state.battery_level_pct == pytest.approx(55.0)
+
+    def test_first_listed_candidate_wins(self):
+        data = {"powerDeliveredDc": 50.0, "chargingPower": 11.0}
+        state = parse_telemetry_dict("WVW123", data)
+        assert state.charging_power_kw == pytest.approx(11.0)
+
+
+class TestTimestampParsing:
+    _EXPECTED = datetime(2026, 6, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "2026-06-02T12:00:00Z",
+            "2026-06-02T12:00:00.000Z",
+            "2026-06-02T14:00:00+02:00",
+            "2026-06-02T14:00:00+0200",
+            "2026-06-02 12:00:00",
+            1780401600,
+            1780401600000,
+        ],
+    )
+    def test_supported_formats(self, raw):
+        state = parse_telemetry_dict("WVW123", {"timestamp": raw})
+        assert state.recorded_at == self._EXPECTED
+
+    def test_unparseable_timestamp_falls_back_to_now(self):
+        state = parse_telemetry_dict("WVW123", {"timestamp": "yesterday-ish"})
+        assert abs(state.data_age_seconds) < 60
+
 
 class TestParseZip:
     def test_parses_vehicle_json(self):

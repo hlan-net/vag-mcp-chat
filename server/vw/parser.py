@@ -22,26 +22,30 @@ logger = logging.getLogger(__name__)
 # ── Field name mappings ────────────────────────────────────────────────────────
 # Keys are candidate field names found in VW telemetry JSON.
 # Add new names as you discover them from real ZIP files.
+# Tuples, not sets: when a record contains several candidates the first one
+# listed wins, so the result is deterministic across processes.
 
-_BATTERY_PCT_KEYS = {"batteryLevel", "battery_level", "soc", "stateOfCharge"}
-_RANGE_KM_KEYS = {"remainingRange", "range_km", "cruisingRange", "electric_range"}
-_IS_CHARGING_KEYS = {"chargingStatus", "isCharging", "charging_status"}
-_CHARGING_KW_KEYS = {"chargingPower", "charging_power_kw", "powerDeliveredAc", "powerDeliveredDc"}
-_CHARGE_TARGET_KEYS = {"targetSoC", "charge_target_pct", "chargingTargetPercent"}
-_LAT_KEYS = {"latitude", "lat", "gps_lat"}
-_LON_KEYS = {"longitude", "lon", "lng", "gps_lon"}
-_INTERIOR_TEMP_KEYS = {"interiorTemperature", "interior_temp_c", "cabinTemperature"}
-_EXTERIOR_TEMP_KEYS = {"exteriorTemperature", "exterior_temp_c", "outsideTemperature"}
-_CLIMATE_KEYS = {"climatisationStatus", "climate_active", "climatisationActive"}
-_ODO_KEYS = {"odometer", "odometer_km", "totalMileage", "mileage"}
-_VIN_KEYS = {"vin", "vehicleIdentificationNumber"}
-_TIMESTAMP_KEYS = {"timestamp", "recorded_at", "captureTime", "ts"}
+_BATTERY_PCT_KEYS = ("batteryLevel", "battery_level", "soc", "stateOfCharge")
+_RANGE_KM_KEYS = ("remainingRange", "range_km", "cruisingRange", "electric_range")
+_IS_CHARGING_KEYS = ("chargingStatus", "isCharging", "charging_status")
+_CHARGING_KW_KEYS = ("chargingPower", "charging_power_kw", "powerDeliveredAc", "powerDeliveredDc")
+_CHARGE_TARGET_KEYS = ("targetSoC", "charge_target_pct", "chargingTargetPercent")
+_LAT_KEYS = ("latitude", "lat", "gps_lat")
+_LON_KEYS = ("longitude", "lon", "lng", "gps_lon")
+_INTERIOR_TEMP_KEYS = ("interiorTemperature", "interior_temp_c", "cabinTemperature")
+_EXTERIOR_TEMP_KEYS = ("exteriorTemperature", "exterior_temp_c", "outsideTemperature")
+_CLIMATE_KEYS = ("climatisationStatus", "climate_active", "climatisationActive")
+_ODO_KEYS = ("odometer", "odometer_km", "totalMileage", "mileage")
+_VIN_KEYS = ("vin", "vehicleIdentificationNumber")
+_TIMESTAMP_KEYS = ("timestamp", "recorded_at", "captureTime", "ts")
 
 
-def _pick(data: dict, candidates: set[str]) -> object | None:
+def _pick(data: dict, candidates: tuple[str, ...]) -> object | None:
+    """Return the first non-null value among the candidate keys."""
     for key in candidates:
-        if key in data:
-            return data[key]
+        value = data.get(key)
+        if value is not None:
+            return value
     return None
 
 
@@ -63,17 +67,23 @@ def _to_bool(v: object) -> bool | None:
 
 
 def _parse_ts(v: object) -> datetime:
-    if isinstance(v, (int, float)):
-        return datetime.fromtimestamp(v, tz=timezone.utc)
-    if isinstance(v, str):
-        for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%d %H:%M:%S"):
-            try:
-                dt = datetime.strptime(v, fmt)
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                return dt
-            except ValueError:
-                continue
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        # Epoch seconds, or epoch milliseconds (anything past year ~5138 in seconds).
+        seconds = v / 1000 if abs(v) >= 1e11 else v
+        try:
+            return datetime.fromtimestamp(seconds, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            pass
+    elif isinstance(v, str):
+        # fromisoformat (3.11+) handles "Z", UTC offsets and fractional seconds.
+        try:
+            dt = datetime.fromisoformat(v.strip())
+        except ValueError:
+            pass
+        else:
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    if v is not None:
+        logger.warning("Unrecognised telemetry timestamp %r; using current time", v)
     return datetime.now(tz=timezone.utc)
 
 
