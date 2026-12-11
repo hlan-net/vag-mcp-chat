@@ -75,6 +75,27 @@ class TestClearSessionEndpoint:
         assert resp.status_code == 200
 
 
+class TestSessionStore:
+    def test_least_recently_used_session_is_evicted(self):
+        with patch.dict(chat._sessions, clear=True), patch.object(chat, "_MAX_SESSIONS", 2):
+            first = chat._get_history("a")
+            chat._get_history("b")
+            assert chat._get_history("a") is first  # touch "a"; "b" is now oldest
+            chat._get_history("c")
+            assert list(chat._sessions) == ["a", "c"]
+
+    def test_history_length_is_capped(self, client):
+        chat._sessions["s1"] = [{"role": "user", "content": str(i)} for i in range(10)]
+        with (
+            patch.object(chat, "_MAX_HISTORY_MESSAGES", 4),
+            patch("server.settings.settings.openai_api_key", ""),
+        ):
+            client.post("/api/chat", json={"message": "latest", "session_id": "s1"})
+        history = chat._sessions["s1"]
+        assert len(history) == 4
+        assert history[-1] == {"role": "user", "content": "latest"}
+
+
 class TestDispatch:
     async def test_unknown_tool_returns_error(self):
         assert "error" in await chat._dispatch("no_such_tool", {})

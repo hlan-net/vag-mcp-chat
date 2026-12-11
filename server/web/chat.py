@@ -26,6 +26,24 @@ logger = logging.getLogger(__name__)
 # ── In-memory session store ────────────────────────────────────────────────────
 _sessions: dict[str, list[dict]] = {}
 
+# Session IDs are chosen by the client, so bound what an anonymous caller can
+# make the server hold on to (and send to OpenAI on every turn).
+_MAX_SESSIONS = 500
+_MAX_HISTORY_MESSAGES = 100
+# Upper bound on OpenAI → tool → OpenAI round-trips for a single user message.
+_MAX_TOOL_ROUNDS = 8
+
+
+def _get_history(session_id: str) -> list[dict]:
+    """Return the session's history, evicting the least recently used sessions."""
+    history = _sessions.pop(session_id, None)
+    if history is None:
+        history = []
+    _sessions[session_id] = history  # (re)insert as most recently used
+    while len(_sessions) > _MAX_SESSIONS:
+        del _sessions[next(iter(_sessions))]
+    return history
+
 _SYSTEM_PROMPT = (
     "You are a friendly assistant for Volkswagen vehicle owners. "
     "You have access to real-time telemetry from the user's VW via the tools provided. "
@@ -140,8 +158,9 @@ async def _dispatch(name: str, args: dict) -> dict:
 
 async def _sse_stream(session_id: str, user_message: str) -> AsyncIterator[str]:
     """Run the OpenAI → tool → OpenAI loop and yield SSE events."""
-    history = _sessions.setdefault(session_id, [])
+    history = _get_history(session_id)
     history.append({"role": "user", "content": user_message})
+    del history[:-_MAX_HISTORY_MESSAGES]
 
     if not settings.openai_api_key:
         yield f"data: {json.dumps({'type': 'error', 'message': 'OPENAI_API_KEY is not configured on the server.'})}\n\n"
@@ -150,7 +169,7 @@ async def _sse_stream(session_id: str, user_message: str) -> AsyncIterator[str]:
     client = AsyncOpenAI(api_key=settings.openai_api_key)
     messages = [{"role": "system", "content": _SYSTEM_PROMPT}] + history
 
-    while True:
+    for _round in range(_MAX_TOOL_ROUNDS):
         response_text = ""
         tool_calls_acc: dict[int, dict] = {}
         finish_reason = None
@@ -237,6 +256,9 @@ async def _sse_stream(session_id: str, user_message: str) -> AsyncIterator[str]:
                 history.append({"role": "assistant", "content": response_text})
             yield f"data: {json.dumps({'type': 'done', 'session_id': session_id})}\n\n"
             break
+    else:
+        logger.warning("Session %s exceeded %d tool rounds", session_id, _MAX_TOOL_ROUNDS)
+        yield f"data: {json.dumps({'type': 'error', 'message': 'Too many tool calls in one turn; please try again.'})}\n\n"
 
 
 # ── Starlette handlers ─────────────────────────────────────────────────────────
