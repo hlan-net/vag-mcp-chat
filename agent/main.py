@@ -38,12 +38,8 @@ def parse_args() -> argparse.Namespace:
 
 
 async def run(args: argparse.Namespace) -> None:
-    # Override default VIN from CLI arg
-    if args.vin:
-        settings.vw_default_vin = args.vin
-
     async with MCPClient(args.server, callback_port=args.callback_port) as mcp:
-        agent = ChatAgent(mcp)
+        agent = ChatAgent(mcp, default_vin=args.vin)
         await agent.initialize()
         await agent.run_loop()
 

@@ -6,7 +6,6 @@ conversation loop, and dispatches tool calls back to the MCP server.
 
 import json
 import logging
-from typing import Any
 
 from openai import AsyncOpenAI
 from rich.console import Console
@@ -45,10 +44,18 @@ def _mcp_tools_to_openai(mcp_tools: list[dict]) -> list[dict]:
 
 
 class ChatAgent:
-    def __init__(self, mcp: MCPClient) -> None:
+    def __init__(self, mcp: MCPClient, default_vin: str = "") -> None:
         self._mcp = mcp
         self._openai = AsyncOpenAI(api_key=settings.openai_api_key)
-        self._messages: list[dict] = [{"role": "system", "content": _SYSTEM_PROMPT}]
+        system_prompt = _SYSTEM_PROMPT
+        if default_vin:
+            # The tools run on the server, which only knows its own
+            # VW_DEFAULT_VIN, so the VIN has to travel as a tool argument.
+            system_prompt += (
+                f"\n- The user's vehicle has VIN {default_vin}. Pass it as the `vin` "
+                "argument of every tool call unless the user names a different VIN."
+            )
+        self._messages: list[dict] = [{"role": "system", "content": system_prompt}]
         self._tools: list[dict] = []
 
     async def initialize(self) -> None:
@@ -59,10 +66,14 @@ class ChatAgent:
     async def _handle_tool_calls(self, tool_calls: list) -> None:
         for tc in tool_calls:
             fn = tc.function
-            args = json.loads(fn.arguments or "{}")
-            console.print(f"[dim]→ calling tool [bold]{fn.name}[/bold]({args})[/dim]")
-
+            # Every tool call must get a tool message in reply, otherwise the
+            # conversation is rejected by OpenAI from then on — so malformed
+            # arguments are reported back to the model rather than raised.
             try:
+                args = json.loads(fn.arguments or "{}")
+                if not isinstance(args, dict):
+                    raise ValueError("tool arguments must be a JSON object")
+                console.print(f"[dim]→ calling tool [bold]{fn.name}[/bold]({args})[/dim]")
                 result = await self._mcp.call_tool(fn.name, args)
                 content = json.dumps(result) if not isinstance(result, str) else result
             except Exception as exc:
