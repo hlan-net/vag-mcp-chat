@@ -10,8 +10,8 @@ spec:
     matchLabels:
       {{- include "vag-mcp-chat.selectorLabels" . | nindent 6 }}
   strategy:
-    # RollingUpdate is safe; the data PVC uses ReadWriteOnce so only one pod
-    # can mount it at a time — use Recreate to avoid mount conflicts.
+    # Recreate, not RollingUpdate: the data PVC is ReadWriteOnce, so the old
+    # pod must release it before the new one can mount it.
     type: Recreate
   template:
     metadata:
