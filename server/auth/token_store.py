@@ -6,6 +6,7 @@ data/vw_token.enc. The raw tokens never appear in logs or unencrypted files.
 
 import json
 import logging
+import os
 from pathlib import Path
 
 from cryptography.fernet import Fernet
@@ -14,8 +15,6 @@ from server.auth.vw_oidc import OIDCTokens, refresh_access_token
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
-
-_STORE_KEY = "vw_tokens"
 
 
 class TokenStore:
@@ -33,7 +32,11 @@ class TokenStore:
                 "expires_at": tokens.expires_at,
             }
         ).encode()
-        self._path.write_bytes(self._fernet.encrypt(payload))
+        # Write to a sibling temp file and rename, so a crash mid-write cannot
+        # leave a truncated store that would force a full re-authentication.
+        tmp_path = self._path.with_name(self._path.name + ".tmp")
+        tmp_path.write_bytes(self._fernet.encrypt(payload))
+        os.replace(tmp_path, self._path)
         logger.info("VW tokens saved to %s", self._path)
 
     def load_raw(self) -> OIDCTokens | None:
