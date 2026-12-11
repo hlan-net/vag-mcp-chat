@@ -25,5 +25,6 @@ async def get_vehicle_battery(vin: str = "") -> dict:
         "vin": vehicle_state.vin,
         "battery_level_pct": vehicle_state.battery_level_pct,
         "range_km": vehicle_state.range_km,
+        "is_charging": vehicle_state.is_charging,
         **freshness(vehicle_state),
     }
