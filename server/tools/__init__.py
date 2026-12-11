@@ -1,12 +1,7 @@
-"""Register all VW vehicle tools on the FastMCP instance."""
+"""VW vehicle tools.
 
-from fastmcp import FastMCP
+Each module registers its tool on the shared FastMCP instance via
+`@mcp.tool()` at import time; importing this package registers all of them.
+"""
 
 from server.tools import battery, charging, climate, location, summary  # noqa: F401
-
-
-def register_all(mcp: FastMCP) -> None:
-    """Import side-effects wire each tool module's decorators to `mcp`."""
-    # Tools self-register via @mcp.tool() in their module bodies.
-    # This function exists so main.py has a single explicit call site.
-    pass
