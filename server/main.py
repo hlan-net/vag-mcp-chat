@@ -49,14 +49,16 @@ async def _lifespan(_app):
         )
     else:
         data_poller.start()
-        logger.info("Data poller started (VIN poll interval: %ds).", settings.vw_data_poll_interval_seconds)
 
-    # Run FastMCP's own lifespan (initialises session manager, auth stores, etc.)
-    async with _mcp_asgi.lifespan(_app):
-        yield
-
-    data_poller.stop()
-    logger.info("Server shut down.")
+    try:
+        # Run FastMCP's own lifespan (initialises session manager, auth stores, etc.)
+        async with _mcp_asgi.lifespan(_app):
+            yield
+    finally:
+        # Also runs when startup or shutdown of the MCP app raises, so the
+        # background poller task is never left running.
+        data_poller.stop()
+        logger.info("Server shut down.")
 
 
 # Wrap FastMCP in a Starlette app that owns the combined lifespan.
