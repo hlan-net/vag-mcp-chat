@@ -23,7 +23,8 @@ class Settings(BaseSettings):
     # Polling
     vw_data_poll_interval_seconds: int = 840
 
-    # OpenAI — used by the agent (client), not required for the MCP server itself
+    # OpenAI — used by the web chat UI and the CLI agent; the MCP endpoint
+    # itself works without it.
     openai_api_key: str = ""
     openai_model: str = "gpt-4o"
 

@@ -4,7 +4,6 @@ Kept in its own module so tool files can import `mcp` without circular
 dependencies (server/main.py imports tools, tools import mcp_app).
 """
 
-import hashlib
 from pathlib import Path
 
 from cryptography.fernet import Fernet
@@ -33,7 +32,6 @@ _token_verifier = JWTVerifier(
 # Build an explicit client_storage so FastMCP writes to /app/data/oauth
 # instead of defaulting to ~/.fastmcp (which doesn't exist in the container
 # because the runtime user was created with --no-create-home).
-_storage_key = hashlib.sha256(settings.mcp_jwt_secret.encode()).digest()[:32]
 _fernet_key = Fernet.generate_key()  # ephemeral per process; tokens refresh via upstream
 _oauth_storage_dir = Path(settings.data_dir) / "oauth"
 _oauth_storage_dir.mkdir(parents=True, exist_ok=True)
