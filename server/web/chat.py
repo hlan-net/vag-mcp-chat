@@ -30,6 +30,9 @@ _sessions: dict[str, list[dict]] = {}
 # make the server hold on to (and send to OpenAI on every turn).
 _MAX_SESSIONS = 500
 _MAX_HISTORY_MESSAGES = 100
+# The browser UI limits input to 1000 characters; allow other clients some slack.
+_MAX_MESSAGE_CHARS = 4000
+_MAX_SESSION_ID_CHARS = 128
 # Upper bound on OpenAI → tool → OpenAI round-trips for a single user message.
 _MAX_TOOL_ROUNDS = 8
 
@@ -277,21 +280,30 @@ async def index_handler(request: Request) -> HTMLResponse:
     return HTMLResponse(html_path.read_text(encoding="utf-8"))
 
 
+def _rejected(status_code: int, message: str) -> StreamingResponse:
+    """A 4xx response whose body is still an SSE error event, which the UI renders."""
+    return StreamingResponse(
+        iter([f"data: {json.dumps({'type': 'error', 'message': message})}\n\n"]),
+        status_code=status_code,
+        media_type="text/event-stream",
+    )
+
+
 async def chat_endpoint(request: Request) -> StreamingResponse:
     body = await _json_object(request)
 
     raw_message = body.get("message")
     message = raw_message.strip() if isinstance(raw_message, str) else ""
     if not message:
-        return StreamingResponse(
-            iter([f"data: {json.dumps({'type': 'error', 'message': 'Empty message'})}\n\n"]),
-            media_type="text/event-stream",
-        )
+        return _rejected(400, "Empty message")
+    if len(message) > _MAX_MESSAGE_CHARS:
+        return _rejected(413, f"Message is too long (max {_MAX_MESSAGE_CHARS} characters)")
 
     raw_session_id = body.get("session_id")
     session_id = (
         raw_session_id
-        if isinstance(raw_session_id, str) and raw_session_id
+        if isinstance(raw_session_id, str)
+        and 0 < len(raw_session_id) <= _MAX_SESSION_ID_CHARS
         else str(uuid.uuid4())
     )
 

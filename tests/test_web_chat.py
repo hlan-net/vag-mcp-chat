@@ -43,8 +43,22 @@ class TestChatEndpoint:
     )
     def test_invalid_body_yields_error_event(self, client, kwargs):
         resp = client.post("/api/chat", **kwargs)
-        assert resp.status_code == 200
+        assert resp.status_code == 400
         assert _events(resp) == [{"type": "error", "message": "Empty message"}]
+
+    def test_oversized_message_is_rejected_and_not_stored(self, client):
+        with patch.object(chat, "_MAX_MESSAGE_CHARS", 10):
+            resp = client.post("/api/chat", json={"message": "x" * 11, "session_id": "s1"})
+        assert resp.status_code == 413
+        assert _events(resp)[0]["type"] == "error"
+        assert "s1" not in chat._sessions
+
+    def test_oversized_session_id_is_replaced(self, client):
+        long_id = "s" * (chat._MAX_SESSION_ID_CHARS + 1)
+        with patch("server.settings.settings.openai_api_key", ""):
+            client.post("/api/chat", json={"message": "hi", "session_id": long_id})
+        assert long_id not in chat._sessions
+        assert len(chat._sessions) == 1
 
     def test_missing_api_key_yields_error_event(self, client):
         with patch("server.settings.settings.openai_api_key", ""):
