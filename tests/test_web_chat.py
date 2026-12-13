@@ -53,6 +53,36 @@ class TestChatEndpoint:
         assert _events(resp)[0]["type"] == "error"
         assert "s1" not in chat._sessions
 
+    def test_oversized_body_is_rejected_by_declared_length(self, client):
+        with patch.object(chat, "_MAX_BODY_BYTES", 64):
+            resp = client.post(
+                "/api/chat", json={"message": "hi", "session_id": "s" * 100}
+            )
+        assert resp.status_code == 413
+        assert _events(resp)[0]["type"] == "error"
+        assert not chat._sessions
+
+    def test_oversized_body_without_declared_length_is_rejected(self, client):
+        def chunks():
+            yield b'{"message": "hi", "session_id": "'
+            yield b"s" * 100
+            yield b'"}'
+
+        with patch.object(chat, "_MAX_BODY_BYTES", 64):
+            resp = client.post("/api/chat", content=chunks())
+        assert resp.status_code == 413
+        assert not chat._sessions
+
+    def test_body_at_the_limit_is_accepted(self, client):
+        payload = json.dumps({"message": "hi", "session_id": "s1"}).encode()
+        with (
+            patch.object(chat, "_MAX_BODY_BYTES", len(payload)),
+            patch("server.settings.settings.openai_api_key", ""),
+        ):
+            resp = client.post("/api/chat", content=payload)
+        assert resp.status_code == 200
+        assert "s1" in chat._sessions
+
     def test_oversized_session_id_is_replaced(self, client):
         long_id = "s" * (chat._MAX_SESSION_ID_CHARS + 1)
         with patch("server.settings.settings.openai_api_key", ""):
@@ -87,6 +117,11 @@ class TestClearSessionEndpoint:
     def test_invalid_body_is_ignored(self, client, kwargs):
         resp = client.post("/api/chat/clear", **kwargs)
         assert resp.status_code == 200
+
+    def test_oversized_body_is_rejected(self, client):
+        with patch.object(chat, "_MAX_BODY_BYTES", 16):
+            resp = client.post("/api/chat/clear", json={"session_id": "s" * 64})
+        assert resp.status_code == 413
 
 
 class TestSessionStore:

@@ -33,6 +33,9 @@ _MAX_HISTORY_MESSAGES = 100
 # The browser UI limits input to 1000 characters; allow other clients some slack.
 _MAX_MESSAGE_CHARS = 4000
 _MAX_SESSION_ID_CHARS = 128
+# Request bodies are read up to this many bytes; a maximum-length message with
+# every character JSON-escaped still fits.
+_MAX_BODY_BYTES = 64 * 1024
 # Upper bound on OpenAI → tool → OpenAI round-trips for a single user message.
 _MAX_TOOL_ROUNDS = 8
 
@@ -266,11 +269,31 @@ async def _sse_stream(session_id: str, user_message: str) -> AsyncIterator[str]:
 
 # ── Starlette handlers ─────────────────────────────────────────────────────────
 
+class _BodyTooLarge(Exception):
+    """The request body is larger than _MAX_BODY_BYTES."""
+
+
 async def _json_object(request: Request) -> dict:
-    """Return the request body as a JSON object, or {} if it is anything else."""
+    """Return the request body as a JSON object, or {} if it is anything else.
+
+    The body is read with a byte limit; _BodyTooLarge is raised beyond it.
+    """
     try:
-        body = await request.json()
-    except Exception:
+        declared = int(request.headers.get("content-length", "0"))
+    except ValueError:
+        declared = 0
+    if declared > _MAX_BODY_BYTES:
+        raise _BodyTooLarge
+
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > _MAX_BODY_BYTES:
+            raise _BodyTooLarge
+
+    try:
+        body = json.loads(raw)
+    except ValueError:
         return {}
     return body if isinstance(body, dict) else {}
 
@@ -290,7 +313,10 @@ def _rejected(status_code: int, message: str) -> StreamingResponse:
 
 
 async def chat_endpoint(request: Request) -> StreamingResponse:
-    body = await _json_object(request)
+    try:
+        body = await _json_object(request)
+    except _BodyTooLarge:
+        return _rejected(413, "Request body is too large")
 
     raw_message = body.get("message")
     message = raw_message.strip() if isinstance(raw_message, str) else ""
@@ -318,7 +344,10 @@ async def chat_endpoint(request: Request) -> StreamingResponse:
 
 
 async def clear_session_endpoint(request: Request) -> HTMLResponse:
-    body = await _json_object(request)
+    try:
+        body = await _json_object(request)
+    except _BodyTooLarge:
+        return HTMLResponse("{}", status_code=413)
     session_id = body.get("session_id")
     if isinstance(session_id, str):
         _sessions.pop(session_id, None)
