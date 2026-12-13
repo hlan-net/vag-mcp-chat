@@ -57,10 +57,17 @@ class ChatAgent:
             )
         self._messages: list[dict] = [{"role": "system", "content": system_prompt}]
         self._tools: list[dict] = []
+        self._default_vin = default_vin
+        self._vin_tools: set[str] = set()
 
     async def initialize(self) -> None:
         mcp_tools = await self._mcp.list_tools()
         self._tools = _mcp_tools_to_openai(mcp_tools)
+        self._vin_tools = {
+            t["name"]
+            for t in mcp_tools
+            if "vin" in ((t.get("inputSchema") or {}).get("properties") or {})
+        }
         logger.info("Loaded %d MCP tools", len(mcp_tools))
 
     async def _handle_tool_calls(self, tool_calls: list) -> None:
@@ -73,6 +80,10 @@ class ChatAgent:
                 args = json.loads(fn.arguments or "{}")
                 if not isinstance(args, dict):
                     raise ValueError("tool arguments must be a JSON object")
+                # The prompt asks the model to pass the VIN, but make sure the
+                # session's vehicle is used whenever it leaves the argument out.
+                if self._default_vin and fn.name in self._vin_tools and not args.get("vin"):
+                    args["vin"] = self._default_vin
                 console.print(f"[dim]→ calling tool [bold]{fn.name}[/bold]({args})[/dim]")
                 result = await self._mcp.call_tool(fn.name, args)
                 content = json.dumps(result) if not isinstance(result, str) else result

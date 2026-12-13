@@ -40,6 +40,38 @@ class TestHandleToolCalls:
             "content": json.dumps({"battery_level_pct": 80}),
         }
 
+    async def test_default_vin_is_added_when_the_model_omits_it(self):
+        mcp = MagicMock()
+        mcp.list_tools = AsyncMock(
+            return_value=[
+                {
+                    "name": "get_vehicle_battery",
+                    "description": "",
+                    "inputSchema": {"type": "object", "properties": {"vin": {"type": "string"}}},
+                },
+                {"name": "ping", "description": "", "inputSchema": None},
+            ]
+        )
+        mcp.call_tool = AsyncMock(return_value={})
+        agent = ChatAgent(mcp, default_vin="WVWTEST123")
+        await agent.initialize()
+
+        await agent._handle_tool_calls(
+            [
+                _tool_call("c1", "get_vehicle_battery", "{}"),
+                _tool_call("c2", "get_vehicle_battery", '{"vin": ""}'),
+                _tool_call("c3", "get_vehicle_battery", '{"vin": "WVWOTHER"}'),
+                _tool_call("c4", "ping", "{}"),
+            ]
+        )
+
+        assert [c.args for c in mcp.call_tool.await_args_list] == [
+            ("get_vehicle_battery", {"vin": "WVWTEST123"}),
+            ("get_vehicle_battery", {"vin": "WVWTEST123"}),
+            ("get_vehicle_battery", {"vin": "WVWOTHER"}),
+            ("ping", {}),
+        ]
+
     async def test_malformed_arguments_still_produce_a_tool_message(self):
         mcp = MagicMock()
         mcp.call_tool = AsyncMock(return_value={})
