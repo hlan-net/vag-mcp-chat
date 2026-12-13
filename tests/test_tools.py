@@ -60,6 +60,41 @@ class TestGetVehicleBattery:
 
         assert "error" in result
 
+    @pytest.mark.asyncio
+    async def test_reports_charging_state(self):
+        from server.tools.battery import get_vehicle_battery
+
+        with patch("server.state.data_poller", _make_poller_mock(_SAMPLE_STATE)):
+            result = await get_vehicle_battery(vin="WVWTEST123")
+
+        assert result["is_charging"] is False
+
+    @pytest.mark.asyncio
+    async def test_empty_cache_triggers_refresh(self):
+        from server.tools.battery import get_vehicle_battery
+
+        poller = _make_poller_mock(None)
+        poller.trigger_immediate_refresh = AsyncMock(return_value=_SAMPLE_STATE)
+        with patch("server.state.data_poller", poller):
+            result = await get_vehicle_battery(vin="WVWTEST123")
+
+        poller.trigger_immediate_refresh.assert_awaited_once_with("WVWTEST123")
+        assert result["battery_level_pct"] == pytest.approx(78.5)
+
+    @pytest.mark.asyncio
+    async def test_missing_vin_returns_error(self):
+        from server.tools.battery import get_vehicle_battery
+
+        poller = _make_poller_mock(_SAMPLE_STATE)
+        with (
+            patch("server.state.data_poller", poller),
+            patch("server.settings.settings.vw_default_vin", ""),
+        ):
+            result = await get_vehicle_battery()
+
+        assert "VIN" in result["error"]
+        poller.get_cached_state.assert_not_called()
+
 
 class TestGetVehicleLocation:
     @pytest.mark.asyncio

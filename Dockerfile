@@ -43,7 +43,7 @@ USER appuser
 
 EXPOSE 8000
 
-# Health check against FastMCP's protected resource metadata endpoint
+# Health check against FastMCP's OAuth authorization server metadata endpoint
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/.well-known/oauth-authorization-server')" || exit 1
 

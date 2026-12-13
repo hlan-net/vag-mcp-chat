@@ -26,6 +26,30 @@ logger = logging.getLogger(__name__)
 # ── In-memory session store ────────────────────────────────────────────────────
 _sessions: dict[str, list[dict]] = {}
 
+# Session IDs are chosen by the client, so bound what an anonymous caller can
+# make the server hold on to (and send to OpenAI on every turn).
+_MAX_SESSIONS = 500
+_MAX_HISTORY_MESSAGES = 100
+# The browser UI limits input to 1000 characters; allow other clients some slack.
+_MAX_MESSAGE_CHARS = 4000
+_MAX_SESSION_ID_CHARS = 128
+# Request bodies are read up to this many bytes; a maximum-length message with
+# every character JSON-escaped still fits.
+_MAX_BODY_BYTES = 64 * 1024
+# Upper bound on OpenAI → tool → OpenAI round-trips for a single user message.
+_MAX_TOOL_ROUNDS = 8
+
+
+def _get_history(session_id: str) -> list[dict]:
+    """Return the session's history, evicting the least recently used sessions."""
+    history = _sessions.pop(session_id, None)
+    if history is None:
+        history = []
+    _sessions[session_id] = history  # (re)insert as most recently used
+    while len(_sessions) > _MAX_SESSIONS:
+        del _sessions[next(iter(_sessions))]
+    return history
+
 _SYSTEM_PROMPT = (
     "You are a friendly assistant for Volkswagen vehicle owners. "
     "You have access to real-time telemetry from the user's VW via the tools provided. "
@@ -140,8 +164,9 @@ async def _dispatch(name: str, args: dict) -> dict:
 
 async def _sse_stream(session_id: str, user_message: str) -> AsyncIterator[str]:
     """Run the OpenAI → tool → OpenAI loop and yield SSE events."""
-    history = _sessions.setdefault(session_id, [])
+    history = _get_history(session_id)
     history.append({"role": "user", "content": user_message})
+    del history[:-_MAX_HISTORY_MESSAGES]
 
     if not settings.openai_api_key:
         yield f"data: {json.dumps({'type': 'error', 'message': 'OPENAI_API_KEY is not configured on the server.'})}\n\n"
@@ -150,7 +175,7 @@ async def _sse_stream(session_id: str, user_message: str) -> AsyncIterator[str]:
     client = AsyncOpenAI(api_key=settings.openai_api_key)
     messages = [{"role": "system", "content": _SYSTEM_PROMPT}] + history
 
-    while True:
+    for _round in range(_MAX_TOOL_ROUNDS):
         response_text = ""
         tool_calls_acc: dict[int, dict] = {}
         finish_reason = None
@@ -237,29 +262,76 @@ async def _sse_stream(session_id: str, user_message: str) -> AsyncIterator[str]:
                 history.append({"role": "assistant", "content": response_text})
             yield f"data: {json.dumps({'type': 'done', 'session_id': session_id})}\n\n"
             break
+    else:
+        logger.warning("Session %s exceeded %d tool rounds", session_id, _MAX_TOOL_ROUNDS)
+        yield f"data: {json.dumps({'type': 'error', 'message': 'Too many tool calls in one turn; please try again.'})}\n\n"
 
 
 # ── Starlette handlers ─────────────────────────────────────────────────────────
+
+class _BodyTooLarge(Exception):
+    """The request body is larger than _MAX_BODY_BYTES."""
+
+
+async def _json_object(request: Request) -> dict:
+    """Return the request body as a JSON object, or {} if it is anything else.
+
+    The body is read with a byte limit; _BodyTooLarge is raised beyond it.
+    """
+    try:
+        declared = int(request.headers.get("content-length", "0"))
+    except ValueError:
+        declared = 0
+    if declared > _MAX_BODY_BYTES:
+        raise _BodyTooLarge
+
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > _MAX_BODY_BYTES:
+            raise _BodyTooLarge
+        raw += chunk
+
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
 
 async def index_handler(request: Request) -> HTMLResponse:
     html_path = Path(__file__).parent / "index.html"
     return HTMLResponse(html_path.read_text(encoding="utf-8"))
 
 
+def _rejected(status_code: int, message: str) -> StreamingResponse:
+    """A 4xx response whose body is still an SSE error event, which the UI renders."""
+    return StreamingResponse(
+        iter([f"data: {json.dumps({'type': 'error', 'message': message})}\n\n"]),
+        status_code=status_code,
+        media_type="text/event-stream",
+    )
+
+
 async def chat_endpoint(request: Request) -> StreamingResponse:
     try:
-        body = await request.json()
-    except Exception:
-        body = {}
+        body = await _json_object(request)
+    except _BodyTooLarge:
+        return _rejected(413, "Request body is too large")
 
-    message = (body.get("message") or "").strip()
+    raw_message = body.get("message")
+    message = raw_message.strip() if isinstance(raw_message, str) else ""
     if not message:
-        return StreamingResponse(
-            iter([f"data: {json.dumps({'type': 'error', 'message': 'Empty message'})}\n\n"]),
-            media_type="text/event-stream",
-        )
+        return _rejected(400, "Empty message")
+    if len(message) > _MAX_MESSAGE_CHARS:
+        return _rejected(413, f"Message is too long (max {_MAX_MESSAGE_CHARS} characters)")
 
-    session_id = body.get("session_id") or str(uuid.uuid4())
+    raw_session_id = body.get("session_id")
+    session_id = (
+        raw_session_id
+        if isinstance(raw_session_id, str)
+        and 0 < len(raw_session_id) <= _MAX_SESSION_ID_CHARS
+        else str(uuid.uuid4())
+    )
 
     return StreamingResponse(
         _sse_stream(session_id, message),
@@ -272,7 +344,11 @@ async def chat_endpoint(request: Request) -> StreamingResponse:
 
 
 async def clear_session_endpoint(request: Request) -> HTMLResponse:
-    body = await request.json()
-    session_id = body.get("session_id", "")
-    _sessions.pop(session_id, None)
+    try:
+        body = await _json_object(request)
+    except _BodyTooLarge:
+        return HTMLResponse("{}", status_code=413)
+    session_id = body.get("session_id")
+    if isinstance(session_id, str):
+        _sessions.pop(session_id, None)
     return HTMLResponse("{}", status_code=200)

@@ -10,6 +10,7 @@ the live portal's /.well-known/openid-configuration discovery document.
 import secrets
 import time
 from dataclasses import dataclass
+from urllib.parse import urlencode
 
 import httpx
 
@@ -28,12 +29,16 @@ class OIDCTokens:
         return time.time() >= (self.expires_at - 60)
 
 
-def build_authorize_url(state: str, code_challenge: str | None = None) -> str:
+def build_authorize_url(
+    state: str,
+    code_challenge: str | None = None,
+    redirect_uri: str | None = None,
+) -> str:
     """Build the VW OIDC authorization URL to redirect the user's browser to."""
     params: dict[str, str] = {
         "response_type": "code",
         "client_id": settings.vw_oidc_client_id,
-        "redirect_uri": settings.vw_callback_url,
+        "redirect_uri": redirect_uri or settings.vw_callback_url,
         "scope": settings.vw_oidc_scopes,
         "state": state,
     }
@@ -41,8 +46,7 @@ def build_authorize_url(state: str, code_challenge: str | None = None) -> str:
         params["code_challenge"] = code_challenge
         params["code_challenge_method"] = "S256"
 
-    query = "&".join(f"{k}={v}" for k, v in params.items())
-    return f"{settings.vw_oidc_authorize_url}?{query}"
+    return f"{settings.vw_oidc_authorize_url}?{urlencode(params)}"
 
 
 async def exchange_code(

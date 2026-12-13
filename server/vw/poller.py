@@ -13,7 +13,6 @@ the cache is empty, trigger_immediate_refresh() is awaited instead.
 
 import asyncio
 import logging
-from datetime import datetime, timezone
 
 from server.auth.token_store import token_store
 from server.settings import settings
@@ -23,12 +22,16 @@ from server.vw.parser import parse_zip
 
 logger = logging.getLogger(__name__)
 
+# Slightly longer than the client's 15-minute package wait, so the fetch itself
+# normally finishes (or fails) before the caller gives up.
+_REFRESH_TIMEOUT_S = 960
+
 
 class DataPoller:
     def __init__(self) -> None:
         self._cache: dict[str, VehicleState] = {}
         self._task: asyncio.Task | None = None
-        self._refresh_events: dict[str, asyncio.Event] = {}
+        self._refresh_tasks: dict[str, asyncio.Task] = {}
 
     # ── Lifecycle ──────────────────────────────────────────────────────────────
 
@@ -39,6 +42,10 @@ class DataPoller:
     def stop(self) -> None:
         if self._task and not self._task.done():
             self._task.cancel()
+        for task in self._refresh_tasks.values():
+            if not task.done():
+                task.cancel()
+        self._refresh_tasks.clear()
 
     # ── Public API (used by tools) ─────────────────────────────────────────────
 
@@ -46,17 +53,31 @@ class DataPoller:
         return self._cache.get(vin)
 
     async def trigger_immediate_refresh(self, vin: str) -> VehicleState | None:
-        """Fetch a fresh data package now, waiting up to 15 minutes."""
-        event = self._refresh_events.setdefault(vin, asyncio.Event())
-        event.clear()
-        asyncio.create_task(self._fetch_for_vin(vin), name=f"vw-refresh-{vin}")
+        """Fetch a fresh data package now, waiting up to 16 minutes.
+
+        Concurrent callers for the same VIN share a single in-flight fetch
+        rather than each requesting a new package from the portal. Returns as
+        soon as the fetch finishes, whether or not it produced data.
+        """
+        task = self._refresh_tasks.get(vin)
+        if task is None or task.done():
+            task = asyncio.create_task(self._fetch_for_vin(vin), name=f"vw-refresh-{vin}")
+            self._refresh_tasks[vin] = task
+            task.add_done_callback(lambda done, vin=vin: self._forget_refresh(vin, done))
         try:
-            await asyncio.wait_for(event.wait(), timeout=960)
+            # shield() so one caller timing out or disconnecting does not cancel
+            # the fetch for the other waiters.
+            await asyncio.wait_for(asyncio.shield(task), timeout=_REFRESH_TIMEOUT_S)
         except asyncio.TimeoutError:
             logger.warning("Immediate refresh timed out for VIN %s", vin)
         return self._cache.get(vin)
 
     # ── Internal ───────────────────────────────────────────────────────────────
+
+    def _forget_refresh(self, vin: str, task: asyncio.Task) -> None:
+        """Drop a finished refresh task, unless a newer one has replaced it."""
+        if self._refresh_tasks.get(vin) is task:
+            del self._refresh_tasks[vin]
 
     async def _poll_loop(self) -> None:
         while True:
@@ -83,11 +104,9 @@ class DataPoller:
             logger.exception("Failed to list vehicles")
             return
 
-        vins = [v.get("vin") for v in vehicles if v.get("vin")]
+        vins: list[str] = [str(v["vin"]) for v in vehicles if v.get("vin")]
         if settings.vw_default_vin and settings.vw_default_vin not in vins:
             vins.append(settings.vw_default_vin)
-        if not vins and settings.vw_default_vin:
-            vins = [settings.vw_default_vin]
 
         for vin in vins:
             await self._fetch_for_vin(vin)
@@ -112,9 +131,6 @@ class DataPoller:
             logger.info(
                 "Updated cache for VIN %s (recorded_at=%s)", vin, state.recorded_at
             )
-            event = self._refresh_events.get(vin)
-            if event:
-                event.set()
         else:
             logger.warning("ZIP parsing yielded no data for VIN %s", vin)
 

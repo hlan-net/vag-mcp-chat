@@ -41,19 +41,24 @@ class VWDataActClient:
             )
             resp.raise_for_status()
             data = resp.json()
-            package_id: str = data.get("id") or data.get("packageId") or data["id"]
+            package_id = data.get("id") or data.get("packageId")
+            if not package_id:
+                raise RuntimeError(
+                    f"Data package response has no id (keys: {sorted(data)})"
+                )
+            package_id = str(package_id)
             logger.info("Data package %s requested for VIN %s", package_id, vin)
             return package_id
 
     async def poll_for_package(self, package_id: str, timeout_s: int = 900) -> str:
         """Poll until the package is ready and return its download URL."""
-        deadline = asyncio.get_event_loop().time() + timeout_s
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
         poll_url = f"{_PACKAGES_ENDPOINT}/{package_id}"
 
         async with httpx.AsyncClient(timeout=30) as client:
             while True:
-                remaining = deadline - asyncio.get_event_loop().time()
-                if remaining <= 0:
+                if loop.time() >= deadline:
                     raise TimeoutError(
                         f"Data package {package_id} not ready within {timeout_s}s"
                     )
@@ -66,8 +71,13 @@ class VWDataActClient:
                 logger.debug("Package %s status: %s", package_id, status)
 
                 if status == "ready":
-                    url: str = data.get("downloadUrl") or data.get("url") or data["downloadUrl"]
-                    return url
+                    url = data.get("downloadUrl") or data.get("url")
+                    if not url:
+                        raise RuntimeError(
+                            f"Data package {package_id} is ready but has no "
+                            f"download URL (keys: {sorted(data)})"
+                        )
+                    return str(url)
                 if status in {"failed", "error"}:
                     raise RuntimeError(f"Data package {package_id} failed: {data}")
 
@@ -75,9 +85,18 @@ class VWDataActClient:
                 await asyncio.sleep(30)
 
     async def download_zip(self, download_url: str) -> bytes:
-        """Download the telemetry ZIP and return its raw bytes."""
+        """Download the telemetry ZIP and return its raw bytes.
+
+        The bearer token is only sent when the URL points at the portal itself;
+        a download URL on another host (e.g. pre-signed object storage) must
+        not receive the user's VW access token.
+        """
+        base = httpx.URL(_BASE)
+        url = base.join(download_url)  # also resolves portal-relative URLs
+        same_origin = (url.scheme, url.netloc) == (base.scheme, base.netloc)
+        headers = self._headers if same_origin else {"Accept": "*/*"}
         async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
-            resp = await client.get(download_url, headers=self._headers)
+            resp = await client.get(url, headers=headers)
             resp.raise_for_status()
             return resp.content
 
