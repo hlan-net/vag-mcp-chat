@@ -56,3 +56,16 @@ class TestTriggerImmediateRefresh:
         )
         assert results == [_STATE, _STATE]
         assert calls == 1
+
+    async def test_finished_refresh_tasks_are_not_retained(self):
+        poller = DataPoller()
+
+        async def fake_fetch(vin: str) -> None:
+            poller._cache[vin] = _STATE
+
+        poller._fetch_for_vin = fake_fetch  # type: ignore[method-assign]
+
+        await poller.trigger_immediate_refresh("WVWTEST123")
+        await asyncio.sleep(0)  # let the done-callback run
+
+        assert poller._refresh_tasks == {}

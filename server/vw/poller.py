@@ -63,6 +63,7 @@ class DataPoller:
         if task is None or task.done():
             task = asyncio.create_task(self._fetch_for_vin(vin), name=f"vw-refresh-{vin}")
             self._refresh_tasks[vin] = task
+            task.add_done_callback(lambda done, vin=vin: self._forget_refresh(vin, done))
         try:
             # shield() so one caller timing out or disconnecting does not cancel
             # the fetch for the other waiters.
@@ -72,6 +73,11 @@ class DataPoller:
         return self._cache.get(vin)
 
     # ── Internal ───────────────────────────────────────────────────────────────
+
+    def _forget_refresh(self, vin: str, task: asyncio.Task) -> None:
+        """Drop a finished refresh task, unless a newer one has replaced it."""
+        if self._refresh_tasks.get(vin) is task:
+            del self._refresh_tasks[vin]
 
     async def _poll_loop(self) -> None:
         while True:
