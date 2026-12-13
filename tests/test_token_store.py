@@ -36,6 +36,25 @@ class TestTokenStore:
         assert b"access" not in store._path.read_bytes()
         assert [p.name for p in store._path.parent.iterdir()] == ["vw_token.enc"]
 
+    def test_each_save_uses_its_own_temp_file(self, store):
+        store._path.parent.mkdir(parents=True)
+        other_writer = store._path.with_name(store._path.name + ".tmp")
+        other_writer.write_bytes(b"in progress")
+
+        store.save(_tokens())
+
+        assert other_writer.read_bytes() == b"in progress"
+        assert store.load_raw() is not None
+
+    def test_failed_save_leaves_no_temp_file(self, store):
+        store.save(_tokens())
+        with patch("server.auth.token_store.os.replace", side_effect=OSError("disk")):
+            with pytest.raises(OSError):
+                store.save(_tokens(refresh_token="new"))
+
+        assert [p.name for p in store._path.parent.iterdir()] == ["vw_token.enc"]
+        assert store.load_raw().refresh_token == "refresh"
+
     def test_corrupt_file_loads_as_none(self, store):
         store._path.parent.mkdir(parents=True)
         store._path.write_bytes(b"garbage")
