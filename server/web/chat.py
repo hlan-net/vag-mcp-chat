@@ -287,9 +287,9 @@ async def _json_object(request: Request) -> dict:
 
     raw = bytearray()
     async for chunk in request.stream():
-        raw += chunk
-        if len(raw) > _MAX_BODY_BYTES:
+        if len(raw) + len(chunk) > _MAX_BODY_BYTES:
             raise _BodyTooLarge
+        raw += chunk
 
     try:
         body = json.loads(raw)

@@ -73,6 +73,24 @@ class TestChatEndpoint:
         assert resp.status_code == 413
         assert not chat._sessions
 
+    async def test_chunk_beyond_the_limit_is_not_buffered(self):
+        class UnbufferableChunk:
+            """Reports a length but cannot be copied into a buffer."""
+
+            def __len__(self):
+                return 100
+
+        class FakeRequest:
+            headers: dict = {}
+
+            async def stream(self):
+                yield b'{"message": "'
+                yield UnbufferableChunk()
+
+        with patch.object(chat, "_MAX_BODY_BYTES", 64):
+            with pytest.raises(chat._BodyTooLarge):
+                await chat._json_object(FakeRequest())
+
     def test_body_at_the_limit_is_accepted(self, client):
         payload = json.dumps({"message": "hi", "session_id": "s1"}).encode()
         with (
